@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Storage Manager | نظام إدارة المخازن</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="login-view" class="login hidden">
+    <form id="login-form" class="card login-card">
+      <div class="login-top">
+        <h1 data-t="app_name"></h1>
+        <button type="button" class="link lang-btn" data-t="lang_switch"></button>
+      </div>
+      <label><span data-t="username"></span><input name="username" autocomplete="username" required></label>
+      <label><span data-t="password"></span><input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="error" id="login-error"></p>
+      <button class="btn primary" data-t="login"></button>
+    </form>
+  </div>
+
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <button class="menu-btn" id="menu-btn" aria-label="Menu">☰</button>
+      <strong data-t="app_name"></strong>
+      <span class="spacer"></span>
+      <button class="link lang-btn" data-t="lang_switch"></button>
+      <button class="link" id="user-btn"></button>
+      <button class="link" id="logout-btn" data-t="logout"></button>
+    </header>
+    <div class="layout">
+      <nav id="nav" class="nav">
+        <a href="#/dashboard" data-t="nav_dashboard"></a>
+        <a href="#/stock" data-t="nav_stock"></a>
+        <a href="#/new" data-t="nav_new"></a>
+        <a href="#/history" data-t="nav_history"></a>
+        <a href="#/sections" data-t="nav_sections"></a>
+        <a href="#/items" data-t="nav_items"></a>
+        <a href="#/users" data-t="nav_users" class="admin-only"></a>
+      </nav>
+      <main id="main" class="main"></main>
+    </div>
+  </div>
+
+  <dialog id="dialog"><form method="dialog" id="dialog-form" class="dialog-body"></form></dialog>
+  <div id="toast" class="toast"></div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
