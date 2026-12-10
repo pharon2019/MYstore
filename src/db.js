@@ -14,6 +14,7 @@ const useSsl = sslSetting ? sslSetting === 'true' : !isLocal;
 
 const pool = new Pool({
   connectionString,
+  max: process.env.VERCEL ? 3 : 10, // serverless: keep few connections per instance
   ssl: useSsl ? { rejectUnauthorized: false } : false,
 });
 
@@ -39,7 +40,7 @@ async function migrate() {
     const username = process.env.ADMIN_USERNAME || 'admin';
     const password = process.env.ADMIN_PASSWORD || 'admin123';
     await pool.query(
-      `INSERT INTO users (username, full_name, password_hash, role) VALUES ($1, 'Administrator', $2, 'admin')`,
+      `INSERT INTO users (username, full_name, password_hash, role) VALUES ($1, 'Administrator', $2, 'admin') ON CONFLICT (username) DO NOTHING`,
       [username, hashPassword(password)]
     );
     console.log(`Created first admin user "${username}". Change its password after logging in.`);

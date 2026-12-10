@@ -8,6 +8,16 @@ const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
+// Create tables once per process (on Vercel, once per cold start) before any API call.
+let ready = null;
+app.use('/api', (req, res, next) => {
+  if (!ready) ready = migrate().catch((e) => { ready = null; throw e; });
+  ready.then(() => next(), (e) => {
+    console.error('Database not reachable:', e.message);
+    res.status(503).json({ error: 'err_server' });
+  });
+});
+
 // ---------- helpers ----------
 
 // Errors carry a code the UI translates (see public/i18n.js "err_*").
@@ -447,10 +457,15 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'err_server' });
 });
 
-const PORT = parseInt(process.env.PORT, 10) || 3000;
-migrate()
-  .then(() => app.listen(PORT, () => console.log(`Storage app running at http://localhost:${PORT}`)))
-  .catch((e) => {
-    console.error('Could not connect to PostgreSQL or create tables:', e.message);
-    process.exit(1);
-  });
+module.exports = app;
+
+// Run as a normal server with `npm start`; on Vercel the app is imported by api/index.js instead.
+if (require.main === module) {
+  const PORT = parseInt(process.env.PORT, 10) || 3000;
+  migrate()
+    .then(() => { ready = Promise.resolve(); app.listen(PORT, () => console.log(`Storage app running at http://localhost:${PORT}`)); })
+    .catch((e) => {
+      console.error('Could not connect to PostgreSQL or create tables:', e.message);
+      process.exit(1);
+    });
+}
