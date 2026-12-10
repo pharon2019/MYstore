@@ -45,6 +45,17 @@ async function migrate() {
     );
     console.log(`Created first admin user "${username}". Change its password after logging in.`);
   }
+  // Emergency reset: set ADMIN_RESET=true (with ADMIN_PASSWORD) and redeploy, log in, then remove ADMIN_RESET.
+  if (process.env.ADMIN_RESET === 'true' && process.env.ADMIN_PASSWORD) {
+    const username = process.env.ADMIN_USERNAME || 'admin';
+    await pool.query(
+      `INSERT INTO users (username, full_name, password_hash, role) VALUES ($1, 'Administrator', $2, 'admin')
+       ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = 'admin', active = TRUE`,
+      [username, hashPassword(process.env.ADMIN_PASSWORD)]
+    );
+    await pool.query('DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = $1)', [username]);
+    console.log(`Admin password for "${username}" was reset from ADMIN_PASSWORD.`);
+  }
 }
 
 // Run fn(client) inside a transaction; rolls back on any error.
