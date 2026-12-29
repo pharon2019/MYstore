@@ -20,7 +20,13 @@ stored in **PostgreSQL**.
   per item, with optional blank columns for counting; movement of one item with opening, running
   and closing balance; stock adjustments with the quantity before and after, with signature lines.
 - **Dashboard**: totals, stock per section, low stock items, recent movements.
-- **Users**: administrator (manages sections, items, users) and staff (records transactions).
+- **Users and permissions**: an administrator can do everything and manages users. For each staff
+  user the administrator chooses any of:
+  - **View**: see stock, transactions and reports (included in each of the others).
+  - **Add**: record transactions, add items and sections.
+  - **Edit**: edit items and sections, and the reference and note of a transaction.
+  - **Cancel**: cancel transactions (the stock change is reversed and the transaction stays in the
+    history, marked as cancelled), activate or deactivate items and sections.
 
 Stock can never go below zero. Each transaction runs inside a database transaction with row
 locks, so two people issuing the same item at the same moment cannot oversell it.
@@ -66,16 +72,20 @@ public/i18n.js     All Arabic and English text — edit here to change wording
 
 ## API summary
 
-All endpoints except login need `Authorization: Bearer <token>`.
+All endpoints except login need `Authorization: Bearer <token>`. Each needs the matching permission
+(view, add, edit, cancel), or an administrator.
 
 | Method | Path | Purpose |
 |---|---|---|
 | POST | /api/login | `{username, password}` → `{token, user}` |
 | GET | /api/dashboard | Totals, low stock, recent |
-| GET/POST/PUT | /api/sections | List / create / edit sections (create & edit: admin) |
-| GET/POST/PUT | /api/items | List / create / edit items (create & edit: admin) |
+| GET/POST/PUT | /api/sections | List / create / edit sections |
+| GET/POST/PUT | /api/items | List / create / edit items |
+| POST | /api/sections/:id/active, /api/items/:id/active | `{active}`: activate or deactivate (cancel permission) |
 | GET | /api/stock?section_id=&item_id=&q= | Current stock |
 | POST | /api/transactions | `{type, from_section_id, to_section_id, lines:[{item_id, quantity}], reference, note}` |
+| PUT | /api/transactions/:id | `{reference, note}` |
+| POST | /api/transactions/:id/cancel | `{reason}`: reverse the stock change and mark as cancelled |
 | GET | /api/transactions?type=&section_id=&item_id=&from=&to=&q= | History |
 | GET | /api/transactions.csv?lang=ar | CSV export |
 | GET | /api/reports/movement?item_id=&section_id=&from=&to= | One item's movements with balances (`from` ≤ date < `to`, ISO timestamps) |
@@ -92,7 +102,7 @@ All endpoints except login need `Authorization: Bearer <token>`.
 **المزايا:** الأقسام، الأصناف (مع حد أدنى وتنبيه)، حركات الاستلام والصرف والتحويل بين الأقسام
 والتسوية بعد الجرد، عرض المخزون الحالي لكل قسم، سجل الحركات مع التصفية والتصدير إلى Excel،
 تقارير للطباعة (المخزون، حركة صنف، التسويات)،
-لوحة تحكم، ومستخدمون بصلاحيتين (مدير وموظف). لا يمكن أن يصبح المخزون بالسالب.
+لوحة تحكم، ومستخدمون بصلاحيات يحددها المدير لكل موظف (قراءة، إضافة، تعديل، إلغاء). لا يمكن أن يصبح المخزون بالسالب.
 
 **التشغيل:**
 
