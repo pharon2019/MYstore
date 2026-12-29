@@ -252,6 +252,102 @@
     `<option value="">${esc(blank)}</option>` +
     its.map((i) => `<option value="${i.id}" ${String(i.id) === String(sel) ? 'selected' : ''}>${esc(i.sku)} · ${esc(nm(i))}</option>`).join('');
 
+  // Make text comparable: ignore case, Arabic diacritics and common spelling variants (أ/ا, ة/ه, ى/ي), Arabic digits.
+  const normText = (v) => String(v ?? '').toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x0660)
+    .trim();
+
+  // Type-to-search item field. Matches every typed word against the code and both names.
+  // Returns { el, value }; onChange runs when the chosen item changes.
+  const PICKER_LIMIT = 50;
+  let pickerSeq = 0;
+  function itemPicker(its, itemId, onChange) {
+    const listId = `picker-${++pickerSeq}`;
+    const label = (i) => (i ? `${i.sku} · ${nm(i)}` : '');
+    const index = its.map((item) => ({ item, sku: normText(item.sku), text: normText(`${item.sku} ${item.name_ar} ${item.name_en}`) }));
+    let chosen = its.find((i) => String(i.id) === String(itemId)) || null;
+    let matches = [];
+    let active = -1;
+
+    const el = document.createElement('div');
+    el.className = 'picker';
+    el.innerHTML = `<input type="text" class="picker-input" required autocomplete="off" role="combobox" aria-autocomplete="list"
+        aria-expanded="false" aria-controls="${listId}" aria-label="${esc(t('item'))}" placeholder="${esc(t('search_item'))}">
+      <div class="picker-list hidden" id="${listId}" role="listbox"></div>`;
+    const input = $('input', el);
+    const list = $('.picker-list', el);
+    input.value = label(chosen);
+
+    const isOpen = () => !list.classList.contains('hidden');
+    function setActive(n) {
+      active = n;
+      [...list.querySelectorAll('.picker-opt')].forEach((o, k) => {
+        o.classList.toggle('active', k === n);
+        o.setAttribute('aria-selected', k === n);
+        if (k === n) o.scrollIntoView({ block: 'nearest' });
+      });
+      if (n >= 0) input.setAttribute('aria-activedescendant', `${listId}-${n}`);
+      else input.removeAttribute('aria-activedescendant');
+    }
+    function open(query) {
+      const q = normText(query);
+      const words = q.split(/\s+/).filter(Boolean);
+      const rank = (x) => (x.sku === q ? 0 : x.sku.startsWith(q) ? 1 : 2);
+      const found = index.filter((x) => words.every((w) => x.text.includes(w)));
+      if (q) found.sort((a, b) => rank(a) - rank(b));
+      matches = found.slice(0, PICKER_LIMIT).map((x) => x.item);
+      list.innerHTML = matches.map((i, k) =>
+        `<div class="picker-opt" role="option" id="${listId}-${k}" data-k="${k}">${esc(nm(i))} <bdi class="muted small">${esc(i.sku)}</bdi></div>`).join('') +
+        (!found.length ? `<div class="picker-msg">${esc(t('no_item_match'))}</div>` : '') +
+        (found.length > PICKER_LIMIT ? `<div class="picker-msg">${esc(t('more_items', { n: fmtNum(found.length - PICKER_LIMIT) }))}</div>` : '');
+      list.classList.remove('hidden');
+      input.setAttribute('aria-expanded', 'true');
+      setActive(q && matches.length ? 0 : -1);
+    }
+    function close() {
+      list.classList.add('hidden');
+      input.setAttribute('aria-expanded', 'false');
+      setActive(-1);
+    }
+    function choose(item) {
+      const changed = item !== chosen;
+      chosen = item;
+      input.value = label(chosen);
+      close();
+      if (changed) onChange();
+    }
+
+    input.onfocus = () => { input.select(); open(''); };
+    input.onclick = () => { if (!isOpen()) open(''); };
+    input.oninput = () => open(input.value);
+    // Text that was typed but not picked never counts: go back to the last choice, or clear it if emptied.
+    input.onblur = () => choose(input.value.trim() ? chosen : null);
+    input.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen()) return open('');
+        if (!matches.length) return;
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setActive(active < 0 ? (step > 0 ? 0 : matches.length - 1) : (active + step + matches.length) % matches.length);
+      } else if (e.key === 'Enter' && isOpen()) {
+        e.preventDefault(); // pick the item instead of submitting the form
+        if (active >= 0) choose(matches[active]);
+      } else if (e.key === 'Escape' && isOpen()) {
+        e.preventDefault();
+        choose(chosen);
+      }
+    };
+    list.onmousedown = (e) => e.preventDefault(); // keep focus so blur does not close the list first
+    list.onclick = (e) => {
+      const opt = e.target.closest('.picker-opt');
+      if (opt) choose(matches[opt.dataset.k]);
+    };
+    return { el, get value() { return chosen ? String(chosen.id) : ''; } };
+  }
+
   async function stock(qs) {
     const { secs, its } = await loadLookups();
     const sectionId = qs.get('section_id') || '';
@@ -322,17 +418,18 @@
       linesEl.querySelectorAll('tr').forEach(updateAvail);
     }
     function updateAvail(tr) {
-      const id = tr.querySelector('select').value;
+      const id = tr.picker.value;
       const cell = tr.querySelector('.avail');
       cell.textContent = sourceSection() && id ? fmtNum(stockMap[id] || 0) : '';
     }
     function addLine(itemId = '') {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td><select required>${itemOptions(its, itemId, t('choose'))}</select></td>
-        <td><input type="number" step="any" min="0" required></td>
+      tr.innerHTML = `<td class="item-cell"></td>
+        <td><input type="number" class="qty" step="any" min="0" required></td>
         <td class="avail muted"></td>
         <td><button type="button" class="btn small danger">${esc(t('remove'))}</button></td>`;
-      tr.querySelector('select').onchange = () => updateAvail(tr);
+      tr.picker = itemPicker(its, itemId, () => updateAvail(tr));
+      tr.querySelector('.item-cell').appendChild(tr.picker.el);
       tr.querySelector('button').onclick = () => { if (linesEl.children.length > 1) tr.remove(); };
       linesEl.appendChild(tr);
       updateAvail(tr);
@@ -357,8 +454,8 @@
       e.preventDefault();
       $('#t-error').textContent = '';
       const lines = [...linesEl.querySelectorAll('tr')].map((tr) => ({
-        item_id: tr.querySelector('select').value,
-        quantity: tr.querySelector('input').value,
+        item_id: tr.picker.value,
+        quantity: tr.querySelector('.qty').value,
       }));
       const body = {
         type, lines, direction: form.direction.value,

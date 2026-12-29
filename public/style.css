@@ -69,8 +69,14 @@ tr.low td { background: var(--warn-bg); }
 .type-opt.sel { border-color: var(--primary); background: #e6f2ef; }
 .lines { width: 100%; margin-bottom: 10px; }
 .lines td { white-space: normal; }
-.lines select { width: 100%; min-width: 200px; }
-.lines input { width: 120px; }
+.lines .qty { width: 120px; }
+.picker { position: relative; min-width: 200px; }
+.picker-input { width: 100%; }
+.picker-list { position: absolute; z-index: 3; top: calc(100% + 2px); inset-inline: 0; max-height: 260px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.15); }
+.picker-opt { padding: 9px 12px; cursor: pointer; }
+.picker-opt:hover { background: var(--bg); }
+.picker-opt.active { background: #e6f2ef; }
+.picker-msg { padding: 9px 12px; color: var(--muted); font-size: 13px; }
 
 .pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; margin-top: 10px; }
 .error { color: var(--danger); min-height: 1em; margin: 6px 0; }
