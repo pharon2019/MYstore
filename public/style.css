@@ -34,6 +34,8 @@ a { color: var(--primary); }
 .toolbar label { min-width: 150px; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 label.check { flex-direction: row; align-items: center; color: var(--text); }
+label.check.full { grid-column: 1/-1; align-items: flex-start; }
+label.check.full .small { display: block; color: var(--muted); }
 input, select, textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); min-width: 0; }
 input:focus, select:focus, textarea:focus { outline: 2px solid #9fd3c7; border-color: var(--primary); }
 textarea { min-height: 60px; resize: vertical; }
@@ -46,6 +48,7 @@ textarea { min-height: 60px; resize: vertical; }
 .btn.small { padding: 4px 10px; font-size: 13px; }
 .btn.danger { color: var(--danger); }
 .link { background: none; border: 0; color: var(--primary); cursor: pointer; font: inherit; padding: 0; }
+.link.danger { color: var(--danger); }
 
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
@@ -53,6 +56,8 @@ th, td { padding: 8px 10px; text-align: start; border-bottom: 1px solid var(--li
 th { font-size: 13px; color: var(--muted); font-weight: 600; background: #fafbfc; }
 td.num, th.num { text-align: end; font-variant-numeric: tabular-nums; }
 td.wrap { white-space: normal; min-width: 160px; }
+tr.cancelled td { color: var(--muted); }
+tr.cancelled bdi { text-decoration: line-through; }
 tr.low td { background: var(--warn-bg); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }

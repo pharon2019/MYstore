@@ -78,3 +78,25 @@ CREATE INDEX IF NOT EXISTS idx_txn_item    ON transactions (item_id);
 CREATE INDEX IF NOT EXISTS idx_txn_from    ON transactions (from_section_id);
 CREATE INDEX IF NOT EXISTS idx_txn_to      ON transactions (to_section_id);
 CREATE INDEX IF NOT EXISTS idx_stock_item  ON stock (item_id);
+
+-- Added after the first release. The check keeps later starts from locking busy tables.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'transactions' AND column_name = 'cancelled_at') THEN
+    -- A cancelled transaction stays in the history; its effect on stock is reversed.
+    ALTER TABLE transactions
+      ADD COLUMN IF NOT EXISTS cancelled_at  TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS cancelled_by  INT REFERENCES users(id),
+      ADD COLUMN IF NOT EXISTS cancel_reason TEXT NOT NULL DEFAULT '';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'can_cancel') THEN
+    -- What a staff user may do. Administrators may do everything, whatever these say.
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS can_view   BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS can_add    BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS can_edit   BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS can_cancel BOOLEAN NOT NULL DEFAULT FALSE;
+  END IF;
+END $$;

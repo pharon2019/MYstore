@@ -54,19 +54,29 @@ function intOrNull(v) {
 
 const SESSION_DAYS = 7;
 
+const PERMS = ['can_view', 'can_add', 'can_edit', 'can_cancel'];
+const USER_COLS = `id, username, full_name, role, active, ${PERMS.join(', ')}`;
+
+// The signed-in user as the UI sees it. Administrators always have every permission.
+function sessionUser(u) {
+  const out = { id: u.id, username: u.username, full_name: u.full_name, role: u.role };
+  for (const p of PERMS) out[p] = u.role === 'admin' || u[p];
+  return out;
+}
+
 async function auth(req, res, next) {
   try {
     const h = req.headers.authorization || '';
     const token = h.startsWith('Bearer ') ? h.slice(7) : null;
     if (!token) throw new AppError(401, 'err_auth');
     const { rows } = await pool.query(
-      `SELECT u.id, u.username, u.full_name, u.role
+      `SELECT u.*
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token = $1 AND s.expires_at > now() AND u.active`,
       [token]
     );
     if (!rows[0]) throw new AppError(401, 'err_auth');
-    req.user = rows[0];
+    req.user = sessionUser(rows[0]);
     req.token = token;
     next();
   } catch (e) {
@@ -77,6 +87,7 @@ function adminOnly(req, res, next) {
   if (req.user.role !== 'admin') return next(new AppError(403, 'err_forbidden'));
   next();
 }
+const need = (perm) => (req, res, next) => next(req.user[perm] ? undefined : new AppError(403, 'err_no_permission'));
 
 app.post('/api/login', wrap(async (req, res) => {
   const username = str(req.body.username, 50);
@@ -90,7 +101,7 @@ app.post('/api/login', wrap(async (req, res) => {
     [token, user.id]
   );
   await pool.query('DELETE FROM sessions WHERE expires_at < now()');
-  res.json({ token, user: { id: user.id, username: user.username, full_name: user.full_name, role: user.role } });
+  res.json({ token, user: sessionUser(user) });
 }));
 
 app.use('/api', auth);
@@ -111,6 +122,9 @@ app.post('/api/me/password', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Everything below shows or changes stock data, so it all needs at least the view permission.
+app.use('/api', need('can_view'));
+
 // ---------- dashboard ----------
 
 app.get('/api/dashboard', wrap(async (req, res) => {
@@ -118,7 +132,7 @@ app.get('/api/dashboard', wrap(async (req, res) => {
     SELECT (SELECT count(*) FROM sections WHERE active)::int AS sections,
            (SELECT count(*) FROM items WHERE active)::int AS items,
            (SELECT coalesce(sum(quantity),0) FROM stock) AS total_qty,
-           (SELECT count(*) FROM transactions WHERE created_at >= date_trunc('day', now()))::int AS today_txns`);
+           (SELECT count(*) FROM transactions WHERE created_at >= date_trunc('day', now()) AND cancelled_at IS NULL)::int AS today_txns`);
   const low = await pool.query(`
     SELECT i.id, i.sku, i.name_en, i.name_ar, i.unit, i.min_qty, coalesce(sum(s.quantity),0) AS total
       FROM items i LEFT JOIN stock s ON s.item_id = i.id
@@ -150,30 +164,39 @@ app.get('/api/sections', wrap(async (req, res) => {
   res.json(rows);
 }));
 
+// Sections and items are never deleted, because old transactions point at them; they are made inactive instead.
+const setActive = (table) => wrap(async (req, res) => {
+  if (typeof req.body.active !== 'boolean') throw bad('err_bad_request');
+  const { rows } = await pool.query(`UPDATE ${table} SET active=$1 WHERE id=$2 RETURNING *`, [req.body.active, intOrNull(req.params.id)]);
+  if (!rows[0]) throw new AppError(404, 'err_not_found');
+  res.json(rows[0]);
+});
+
 function sectionBody(b) {
   return [
     req_str(b.code, 'err_code_required', 30),
     req_str(b.name_en, 'err_name_en_required', 120),
     req_str(b.name_ar, 'err_name_ar_required', 120),
     str(b.description, 1000),
-    b.active === undefined ? true : !!b.active,
   ];
 }
-app.post('/api/sections', adminOnly, wrap(async (req, res) => {
+app.post('/api/sections', need('can_add'), wrap(async (req, res) => {
   const { rows } = await pool.query(
-    `INSERT INTO sections (code, name_en, name_ar, description, active) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+    `INSERT INTO sections (code, name_en, name_ar, description) VALUES ($1,$2,$3,$4) RETURNING *`,
     sectionBody(req.body)
   );
   res.status(201).json(rows[0]);
 }));
-app.put('/api/sections/:id', adminOnly, wrap(async (req, res) => {
+app.put('/api/sections/:id', need('can_edit'), wrap(async (req, res) => {
   const { rows } = await pool.query(
-    `UPDATE sections SET code=$1, name_en=$2, name_ar=$3, description=$4, active=$5 WHERE id=$6 RETURNING *`,
+    `UPDATE sections SET code=$1, name_en=$2, name_ar=$3, description=$4 WHERE id=$5 RETURNING *`,
     [...sectionBody(req.body), intOrNull(req.params.id)]
   );
   if (!rows[0]) throw new AppError(404, 'err_not_found');
   res.json(rows[0]);
 }));
+
+app.post('/api/sections/:id/active', need('can_cancel'), setActive('sections'));
 
 // ---------- items ----------
 
@@ -206,24 +229,25 @@ function itemBody(b) {
     req_str(b.name_ar, 'err_name_ar_required', 160),
     str(b.unit, 30) || 'pcs',
     min,
-    b.active === undefined ? true : !!b.active,
   ];
 }
-app.post('/api/items', adminOnly, wrap(async (req, res) => {
+app.post('/api/items', need('can_add'), wrap(async (req, res) => {
   const { rows } = await pool.query(
-    `INSERT INTO items (sku, name_en, name_ar, unit, min_qty, active) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    `INSERT INTO items (sku, name_en, name_ar, unit, min_qty) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
     itemBody(req.body)
   );
   res.status(201).json(rows[0]);
 }));
-app.put('/api/items/:id', adminOnly, wrap(async (req, res) => {
+app.put('/api/items/:id', need('can_edit'), wrap(async (req, res) => {
   const { rows } = await pool.query(
-    `UPDATE items SET sku=$1, name_en=$2, name_ar=$3, unit=$4, min_qty=$5, active=$6 WHERE id=$7 RETURNING *`,
+    `UPDATE items SET sku=$1, name_en=$2, name_ar=$3, unit=$4, min_qty=$5 WHERE id=$6 RETURNING *`,
     [...itemBody(req.body), intOrNull(req.params.id)]
   );
   if (!rows[0]) throw new AppError(404, 'err_not_found');
   res.json(rows[0]);
 }));
+
+app.post('/api/items/:id/active', need('can_cancel'), setActive('items'));
 
 // ---------- stock ----------
 
@@ -280,7 +304,7 @@ async function checkActive(client, table, id, code) {
 
 // Body: { type, lines: [{ item_id, quantity }], from_section_id, to_section_id, reference, note }
 // A single { item_id, quantity } without lines is accepted too.
-app.post('/api/transactions', wrap(async (req, res) => {
+app.post('/api/transactions', need('can_add'), wrap(async (req, res) => {
   const b = req.body;
   const type = str(b.type, 10);
   if (!['receive', 'issue', 'transfer', 'adjust'].includes(type)) throw bad('err_type_invalid');
@@ -333,6 +357,43 @@ app.post('/api/transactions', wrap(async (req, res) => {
   res.status(201).json({ ids: created });
 }));
 
+// Only the reference and note can change. A wrong item or quantity is cancelled and entered again.
+app.put('/api/transactions/:id', need('can_edit'), wrap(async (req, res) => {
+  const id = intOrNull(req.params.id);
+  const { rows } = await pool.query(
+    `UPDATE transactions SET reference=$1, note=$2 WHERE id=$3 AND cancelled_at IS NULL RETURNING id`,
+    [str(req.body.reference, 80), str(req.body.note, 2000), id]
+  );
+  if (!rows[0]) {
+    const found = await pool.query('SELECT 1 FROM transactions WHERE id = $1', [id]);
+    throw found.rows[0] ? bad('err_already_cancelled') : new AppError(404, 'err_not_found');
+  }
+  res.json(rows[0]);
+}));
+
+app.post('/api/transactions/:id/cancel', need('can_cancel'), wrap(async (req, res) => {
+  const id = intOrNull(req.params.id);
+  const reason = str(req.body.reason, 500);
+  await tx(async (client) => {
+    const { rows } = await client.query('SELECT * FROM transactions WHERE id = $1 FOR UPDATE', [id]);
+    const r = rows[0];
+    if (!r) throw new AppError(404, 'err_not_found');
+    if (r.cancelled_at) throw bad('err_already_cancelled');
+    try {
+      if (r.from_section_id) await changeStock(client, r.from_section_id, r.item_id, r.quantity);
+      if (r.to_section_id) await changeStock(client, r.to_section_id, r.item_id, -r.quantity);
+    } catch (e) {
+      throw e.code === 'err_insufficient' ? bad('err_cancel_insufficient', e.detail) : e;
+    }
+    // clock_timestamp: the moment the stock really changed, after any wait for locks.
+    await client.query(
+      'UPDATE transactions SET cancelled_at = clock_timestamp(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1',
+      [id, req.user.id, reason]
+    );
+  });
+  res.json({ ok: true });
+}));
+
 function txnFilters(q) {
   const params = [];
   const where = [];
@@ -362,12 +423,13 @@ async function listTransactions(q) {
             i.sku, i.name_en AS item_name_en, i.name_ar AS item_name_ar, i.unit,
             fs.code AS from_code, fs.name_en AS from_name_en, fs.name_ar AS from_name_ar,
             ts.code AS to_code, ts.name_en AS to_name_en, ts.name_ar AS to_name_ar,
-            u.username, u.full_name
+            u.username, u.full_name, coalesce(nullif(cu.full_name, ''), cu.username) AS cancelled_by_name
        FROM transactions t
        JOIN items i ON i.id = t.item_id
        LEFT JOIN sections fs ON fs.id = t.from_section_id
        LEFT JOIN sections ts ON ts.id = t.to_section_id
        LEFT JOIN users u ON u.id = t.user_id
+       LEFT JOIN users cu ON cu.id = t.cancelled_by
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY t.created_at DESC, t.id DESC
       LIMIT ${limit} OFFSET ${offset}`,
@@ -388,8 +450,8 @@ app.get('/api/transactions.csv', wrap(async (req, res) => {
     ? { receive: 'استلام', issue: 'صرف', transfer: 'تحويل', adjust: 'تسوية' }
     : { receive: 'Receive', issue: 'Issue', transfer: 'Transfer', adjust: 'Adjust' };
   const head = ar
-    ? ['رقم', 'التاريخ', 'النوع', 'رمز الصنف', 'الصنف', 'الكمية', 'الوحدة', 'من قسم', 'إلى قسم', 'المرجع', 'ملاحظات', 'المستخدم']
-    : ['No', 'Date', 'Type', 'SKU', 'Item', 'Quantity', 'Unit', 'From section', 'To section', 'Reference', 'Note', 'User'];
+    ? ['رقم', 'التاريخ', 'النوع', 'رمز الصنف', 'الصنف', 'الكمية', 'الوحدة', 'من قسم', 'إلى قسم', 'المرجع', 'ملاحظات', 'المستخدم', 'الحالة', 'سبب الإلغاء']
+    : ['No', 'Date', 'Type', 'SKU', 'Item', 'Quantity', 'Unit', 'From section', 'To section', 'Reference', 'Note', 'User', 'Status', 'Cancel reason'];
   const esc = (v) => {
     const s = String(v ?? '');
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -402,6 +464,7 @@ app.get('/api/transactions.csv', wrap(async (req, res) => {
       r.from_code ? `${r.from_code} ${ar ? r.from_name_ar : r.from_name_en}` : '',
       r.to_code ? `${r.to_code} ${ar ? r.to_name_ar : r.to_name_en}` : '',
       r.reference, r.note, r.username,
+      r.cancelled_at ? (ar ? 'ملغاة' : 'Cancelled') : '', r.cancel_reason,
     ].map(esc).join(','));
   }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -432,6 +495,8 @@ const TXN_JOINS = `
 
 // Item card: opening balance, every movement with in / out / running balance, closing balance.
 // Without a section, transfers do not change the balance and are reported as "moved".
+// A cancelled transaction stays on its own date, and its reversal is a second line on the date it was cancelled,
+// so the balance on any past day is what the stock really was.
 app.get('/api/reports/movement', wrap(async (req, res) => {
   const itemId = intOrNull(req.query.item_id);
   if (!itemId) throw bad('err_item_required');
@@ -447,13 +512,20 @@ app.get('/api/reports/movement', wrap(async (req, res) => {
   if (to) { params.push(to); where += ` AND t.created_at < $${params.length}`; }
   const { rows: all } = await pool.query(`${TXN_SELECT} FROM transactions t ${TXN_JOINS} WHERE ${where} ORDER BY t.id`, params);
 
+  const { rows: people } = await pool.query('SELECT id, username, full_name FROM users WHERE id = ANY($1)',
+    [all.map((r) => r.cancelled_by).filter(Boolean)]);
+  const cancellers = new Map(people.map((u) => [u.id, { username: u.username, full_name: u.full_name }]));
+
   let balance = 0;
   let opening = 0;
   const totals = { in: 0, out: 0, moved: 0 };
   const rows = [];
-  for (const r of all) {
+  const events = all.concat(all.filter((r) => r.cancelled_at && !(to && r.cancelled_at >= to))
+    .map((r) => ({ ...r, created_at: r.cancelled_at, note: r.cancel_reason, reversal: true, ...cancellers.get(r.cancelled_by) })));
+  events.sort((a, b) => a.created_at - b.created_at || a.id - b.id);
+  for (const r of events) {
     const moved = !sectionId && r.type === 'transfer' ? r.quantity : 0;
-    const isIn = sectionId ? r.to_section_id === sectionId : r.to_section_id !== null;
+    const isIn = (sectionId ? r.to_section_id === sectionId : r.to_section_id !== null) !== !!r.reversal;
     const qtyIn = !moved && isIn ? r.quantity : 0;
     const qtyOut = !moved && !isIn ? r.quantity : 0;
     if (from && r.created_at < from) { opening = round3(opening + qtyIn - qtyOut); balance = opening; continue; }
@@ -470,7 +542,7 @@ app.get('/api/reports/movement', wrap(async (req, res) => {
 // txn_id returns the whole adjustment that line was saved with (its lines share one user and timestamp).
 app.get('/api/reports/adjustments', wrap(async (req, res) => {
   const params = [];
-  const where = [`a.type = 'adjust'`];
+  const where = [`a.type = 'adjust'`, 'a.cancelled_at IS NULL'];
   const add = (sql, v) => { params.push(v); where.push(sql.replaceAll('?', `$${params.length}`)); };
   const txnId = intOrNull(req.query.txn_id);
   const sectionId = intOrNull(req.query.section_id);
@@ -489,6 +561,7 @@ app.get('/api/reports/adjustments', wrap(async (req, res) => {
          SELECT sum(CASE WHEN x.to_section_id = coalesce(t.from_section_id, t.to_section_id) THEN x.quantity ELSE -x.quantity END) AS after
            FROM transactions x
           WHERE x.item_id = t.item_id AND x.id <= t.id
+            AND (x.cancelled_at IS NULL OR x.cancelled_at > t.created_at)
             AND coalesce(t.from_section_id, t.to_section_id) IN (x.from_section_id, x.to_section_id)
        ) b
       ORDER BY t.id`,
@@ -503,8 +576,16 @@ app.get('/api/reports/adjustments', wrap(async (req, res) => {
 
 // ---------- users (admin) ----------
 
+// Adding, editing and cancelling all need to see the data first, so each of them includes view.
+// A request that names no permission at all keeps the ones the user has (current).
+function permValues(b, current = { can_view: true, can_add: true }) {
+  const from = PERMS.some((p) => p in b) ? b : current;
+  const [view, ...rest] = PERMS.map((p) => from[p] === true);
+  return [view || rest.includes(true), ...rest];
+}
+
 app.get('/api/users', adminOnly, wrap(async (req, res) => {
-  const { rows } = await pool.query('SELECT id, username, full_name, role, active, created_at FROM users ORDER BY id');
+  const { rows } = await pool.query(`SELECT ${USER_COLS}, created_at FROM users ORDER BY id`);
   res.json(rows);
 }));
 app.post('/api/users', adminOnly, wrap(async (req, res) => {
@@ -512,10 +593,10 @@ app.post('/api/users', adminOnly, wrap(async (req, res) => {
   const password = String(b.password || '');
   if (password.length < 6) throw bad('err_password_short');
   const { rows } = await pool.query(
-    `INSERT INTO users (username, full_name, password_hash, role) VALUES ($1,$2,$3,$4)
-     RETURNING id, username, full_name, role, active`,
+    `INSERT INTO users (username, full_name, password_hash, role, ${PERMS.join(', ')}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+     RETURNING ${USER_COLS}`,
     [req_str(b.username, 'err_username_required', 50), str(b.full_name, 120), hashPassword(password),
-     b.role === 'admin' ? 'admin' : 'staff']
+     b.role === 'admin' ? 'admin' : 'staff', ...permValues(b)]
   );
   res.status(201).json(rows[0]);
 }));
@@ -524,11 +605,13 @@ app.put('/api/users/:id', adminOnly, wrap(async (req, res) => {
   const id = intOrNull(req.params.id);
   if (id === req.user.id && (b.role !== 'admin' || b.active === false)) throw bad('err_self_demote');
   if (b.password && String(b.password).length < 6) throw bad('err_password_short');
+  const current = (await pool.query('SELECT * FROM users WHERE id = $1', [id])).rows[0];
+  if (!current) throw new AppError(404, 'err_not_found');
   const { rows } = await pool.query(
-    `UPDATE users SET full_name=$1, role=$2, active=$3 WHERE id=$4 RETURNING id, username, full_name, role, active`,
-    [str(b.full_name, 120), b.role === 'admin' ? 'admin' : 'staff', b.active !== false, id]
+    `UPDATE users SET full_name=$1, role=$2, active=$3, can_view=$5, can_add=$6, can_edit=$7, can_cancel=$8
+      WHERE id=$4 RETURNING ${USER_COLS}`,
+    [str(b.full_name, 120), b.role === 'admin' ? 'admin' : 'staff', b.active !== false, id, ...permValues(b, current)]
   );
-  if (!rows[0]) throw new AppError(404, 'err_not_found');
   if (b.password) {
     await pool.query('UPDATE users SET password_hash=$1 WHERE id=$2', [hashPassword(String(b.password)), id]);
   }

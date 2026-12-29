@@ -28,6 +28,9 @@
   const fmtNum = (n) => Number(n || 0).toLocaleString(locale(), { maximumFractionDigits: 3 });
   const fmtDate = (d) => new Date(d).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' });
   const typeBadge = (type) => `<span class="badge ${type}">${esc(t('t_' + type))}</span>`;
+  const cancelledBadge = () => `<span class="badge off">${esc(t('cancelled'))}</span>`;
+  const PERMS = ['can_view', 'can_add', 'can_edit', 'can_cancel'];
+  const can = (perm) => !!(S.user && S.user[perm]);
 
   function toast(msg, err) {
     const el = $('#toast');
@@ -115,19 +118,21 @@
     $('#app-view').classList.remove('hidden');
     $('#user-btn').textContent = user.full_name || user.username;
     document.querySelectorAll('.admin-only').forEach((el) => el.classList.toggle('hidden', user.role !== 'admin'));
+    document.querySelectorAll('[data-need]').forEach((el) => el.classList.toggle('hidden', !can(el.dataset.need)));
     route();
   }
   const isAdmin = () => S.user && S.user.role === 'admin';
 
   // ---------- dialog ----------
   // fields: [{ name, label, type, value, required, options:[[v,label]], hint }]
-  function formDialog(title, fields, onSave) {
+  // opts: { saveLabel, closeLabel, onReady(form) }
+  function formDialog(title, fields, onSave, opts = {}) {
     const dlg = $('#dialog');
     const form = $('#dialog-form');
     form.innerHTML = `<h3>${esc(title)}</h3><div class="form-grid">${fields.map(fieldHtml).join('')}</div>
       <p class="error" id="dlg-error"></p>
-      <div class="dialog-actions"><button type="button" class="btn" value="cancel" id="dlg-cancel">${esc(t('cancel'))}</button>
-      <button class="btn primary" id="dlg-save">${esc(t('save'))}</button></div>`;
+      <div class="dialog-actions"><button type="button" class="btn" value="cancel" id="dlg-cancel">${esc(opts.closeLabel || t('cancel'))}</button>
+      <button class="btn primary" id="dlg-save">${esc(opts.saveLabel || t('save'))}</button></div>`;
     $('#dlg-cancel').onclick = () => dlg.close();
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -145,6 +150,7 @@
         $('#dlg-error').textContent = errText(err);
       }
     };
+    if (opts.onReady) opts.onReady(form);
     dlg.showModal();
     const first = form.querySelector('input,select,textarea');
     if (first) first.focus();
@@ -153,7 +159,8 @@
     const v = f.value ?? '';
     const req = f.required ? 'required' : '';
     if (f.type === 'checkbox') {
-      return `<label class="check"><input type="checkbox" name="${f.name}" ${v ? 'checked' : ''}> ${esc(f.label)}</label>`;
+      return `<label class="check ${f.hint ? 'full' : ''}"><input type="checkbox" name="${f.name}" ${v ? 'checked' : ''}>
+        <span>${esc(f.label)}${f.hint ? `<span class="small">${esc(f.hint)}</span>` : ''}</span></label>`;
     }
     if (f.type === 'select') {
       return `<label>${esc(f.label)}<select name="${f.name}" ${req}>${f.options
@@ -185,6 +192,8 @@
     document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + name));
     $('#nav').classList.remove('open');
     main.innerHTML = '';
+    const missing = !can('can_view') ? 'err_no_access' : page === newTxn && !can('can_add') ? 'err_no_permission' : '';
+    if (missing) { main.innerHTML = `<p class="error">${esc(t(missing))}</p>`; return; }
     Promise.resolve(page(new URLSearchParams(query))).catch((e) => {
       main.innerHTML = `<p class="error">${esc(errText(e))}</p>`;
     });
@@ -205,7 +214,7 @@
   const txnHeaders = () => [
     { label: '#', get: (r) => r.id },
     { label: t('date'), get: (r) => fmtDate(r.created_at) },
-    { label: t('type'), html: (r) => typeBadge(r.type) },
+    { label: t('type'), html: (r) => typeBadge(r.type) + (r.cancelled_at ? ' ' + cancelledBadge() : '') },
     { label: t('item'), html: (r) => `${esc(nm(r, 'item_name'))} <span class="muted small">${esc(r.sku)}</span>` },
     { label: t('quantity'), num: true, html: (r) => `<bdi>${esc(fmtNum(r.quantity))} ${esc(r.unit)}</bdi>` },
     { label: t('from_section'), html: (r) => sectionLabel(r.from_code, r, 'from_name') },
@@ -214,6 +223,7 @@
     { label: t('note'), wrap: true, get: (r) => r.note },
     { label: t('user'), get: (r) => r.full_name || r.username },
   ];
+  const cancelledRow = { rowClass: (r) => (r.cancelled_at ? 'cancelled' : '') };
 
   // ---------- pages ----------
   async function dashboard() {
@@ -237,7 +247,7 @@
           { label: t('min_qty'), num: true, get: (r) => fmtNum(r.min_qty) },
         ], d.low_stock)}</div>
       </div>
-      <div class="card"><h3>${esc(t('recent_txns'))}</h3>${table(txnHeaders().slice(0, 8), d.recent)}
+      <div class="card"><h3>${esc(t('recent_txns'))}</h3>${table(txnHeaders().slice(0, 8), d.recent, cancelledRow)}
         <p><a href="#/history">${esc(t('nav_history'))}</a></p></div>`;
   }
 
@@ -369,7 +379,7 @@
         { label: t('quantity'), num: true, html: (r) => `<b>${esc(fmtNum(r.quantity))}</b>` },
         { label: t('unit'), get: (r) => r.unit },
         { label: '', html: (r) => `<a href="#/history?section_id=${r.section_id}&item_id=${r.item_id}">${esc(t('nav_history'))}</a>
-            · <a href="#/new?type=transfer&from=${r.section_id}&item=${r.item_id}">${esc(t('t_transfer'))}</a>` },
+            ${can('can_add') ? `· <a href="#/new?type=transfer&from=${r.section_id}&item=${r.item_id}">${esc(t('t_transfer'))}</a>` : ''}` },
       ], rows)}</div>`;
     $('#f').onsubmit = (e) => {
       e.preventDefault();
@@ -495,6 +505,11 @@
     const data = await api('GET', `/api/transactions?${new URLSearchParams({ ...f, limit, offset })}`);
     const typeOpts = ['', 'receive', 'issue', 'transfer', 'adjust']
       .map((k) => `<option value="${k}" ${k === f.type ? 'selected' : ''}>${esc(k ? t('t_' + k) : t('all'))}</option>`).join('');
+    // Next to the type, so it needs no sideways scrolling: who cancelled the transaction and why, or the actions this user may take on it.
+    const actionCol = { label: '', wrap: true, html: (r) => (r.cancelled_at
+      ? `<span class="small">${esc(t('cancelled_info', { user: r.cancelled_by_name || '', date: fmtDate(r.cancelled_at) }))}${r.cancel_reason ? `<br>${esc(r.cancel_reason)}` : ''}</span>`
+      : [can('can_edit') && `<button class="link" data-edit="${r.id}">${esc(t('edit'))}</button>`,
+        can('can_cancel') && `<button class="link danger" data-cancel="${r.id}">${esc(t('cancel_txn'))}</button>`].filter(Boolean).join(' · ')) };
     main.innerHTML = `<h2>${esc(t('nav_history'))}</h2>
       <form class="toolbar" id="f">
         <label>${esc(t('type'))}<select name="type">${typeOpts}</select></label>
@@ -506,12 +521,28 @@
         <button class="btn">${esc(t('filter'))}</button>
         <button type="button" class="btn" id="csv">${esc(t('export_csv'))}</button>
       </form>
-      <div class="card">${table(txnHeaders(), data.rows)}
+      <div class="card">${table([...txnHeaders().slice(0, 3), actionCol, ...txnHeaders().slice(3)], data.rows, cancelledRow)}
         <div class="pager">
           <span class="muted">${data.total ? `${offset + 1}–${offset + data.rows.length} ${esc(t('of'))} ${data.total}` : ''}</span>
           <button class="btn small" id="prev" ${offset ? '' : 'disabled'}>${esc(t('prev'))}</button>
           <button class="btn small" id="next" ${offset + limit < data.total ? '' : 'disabled'}>${esc(t('next'))}</button>
         </div></div>`;
+    const rowOf = (id) => data.rows.find((r) => r.id == id);
+    main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => {
+      const r = rowOf(b.dataset.edit);
+      formDialog(t('edit_txn_title', { id: r.id }), [
+        { name: 'reference', label: t('reference'), value: r.reference },
+        { name: 'note', label: t('note'), value: r.note, type: 'textarea' },
+      ], (d) => api('PUT', `/api/transactions/${r.id}`, d));
+      $('#dlg-error').insertAdjacentHTML('beforebegin', `<p class="muted small">${esc(t('edit_txn_hint'))}</p>`);
+    }));
+    main.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => {
+      const r = rowOf(b.dataset.cancel);
+      formDialog(t('cancel_txn_title', { id: r.id }), [{ name: 'reason', label: t('cancel_reason'), type: 'textarea' }],
+        (d) => api('POST', `/api/transactions/${r.id}/cancel`, d), { saveLabel: t('confirm_cancel'), closeLabel: t('back') });
+      $('#dlg-error').insertAdjacentHTML('beforebegin', `<p><b>${esc(nm(r, 'item_name'))} · <bdi>${esc(fmtNum(r.quantity))} ${esc(r.unit)}</bdi></b></p>
+        <p class="muted small">${esc(t('cancel_txn_hint'))}</p>`);
+    }));
     const go = (o) => (location.hash = '#/history?' + new URLSearchParams({ ...f, offset: o }));
     $('#f').onsubmit = (e) => {
       e.preventDefault();
@@ -605,7 +636,7 @@
       const cell = (fn) => (r) => (r.sum ? '' : fn(r));
       const body = table([
         { label: t('date'), html: (r) => `<span class="date">${esc(r.sum ? r.label : fmtDate(r.created_at))}</span>` },
-        { label: t('type'), html: cell((r) => typeBadge(r.type)) },
+        { label: t('type'), html: cell((r) => typeBadge(r.type) + (r.reversal ? ` <span class="badge off">${esc(t('reversal', { id: r.id }))}</span>` : '')) },
         { label: t('from_section'), html: cell((r) => sectionLabel(r.from_code, r, 'from_name')) },
         { label: t('to_section'), html: cell((r) => sectionLabel(r.to_code, r, 'to_name')) },
         qty('qty_in'), qty('qty_out'), ...(f.section_id ? [] : [qty('qty_moved')]),
@@ -698,6 +729,23 @@
     if (printNow) window.print();
   }
 
+  // Edit and activate / deactivate buttons for a section or item row, as far as this user may.
+  const rowActions = (r) =>
+    (can('can_edit') ? ` · <button class="link" data-edit="${r.id}">${esc(t('edit'))}</button>` : '') +
+    (can('can_cancel') ? ` · <button class="link" data-toggle="${r.id}">${esc(t(r.active ? 'deactivate' : 'activate'))}</button>` : '');
+  function wireRows(kind, rows, edit) {
+    const find = (id) => rows.find((r) => r.id == id);
+    if ($('#add')) $('#add').onclick = () => edit();
+    main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => edit(find(b.dataset.edit))));
+    main.querySelectorAll('[data-toggle]').forEach((b) => (b.onclick = async () => {
+      try {
+        await api('POST', `/api/${kind}/${b.dataset.toggle}/active`, { active: !find(b.dataset.toggle).active });
+        toast(t('saved'));
+        route();
+      } catch (e) { toast(errText(e), true); }
+    }));
+  }
+
   async function sections(qs) {
     const all = qs.get('all') === '1';
     const rows = await api('GET', '/api/sections' + (all ? '?all=1' : ''));
@@ -706,12 +754,11 @@
       { name: 'name_ar', label: t('name_ar'), value: s.name_ar, required: true, dir: 'rtl' },
       { name: 'name_en', label: t('name_en'), value: s.name_en, required: true, dir: 'ltr' },
       { name: 'description', label: t('description'), value: s.description, type: 'textarea' },
-      { name: 'active', label: t('active'), value: s.id ? s.active : true, type: 'checkbox' },
     ], (d) => api(s.id ? 'PUT' : 'POST', '/api/sections' + (s.id ? '/' + s.id : ''), d));
 
     main.innerHTML = `<h2>${esc(t('nav_sections'))}</h2>
       <div class="toolbar">
-        ${isAdmin() ? `<button class="btn primary" id="add">+ ${esc(t('add'))}</button>` : ''}
+        ${can('can_add') ? `<button class="btn primary" id="add">+ ${esc(t('add'))}</button>` : ''}
         <label class="check"><input type="checkbox" id="all" ${all ? 'checked' : ''}> ${esc(t('show_inactive'))}</label>
       </div>
       <div class="card">${table([
@@ -723,11 +770,10 @@
         { label: t('total_qty'), num: true, get: (r) => fmtNum(r.total_qty) },
         { label: t('status'), html: (r) => (r.active ? '' : `<span class="badge off">${esc(t('inactive'))}</span>`) },
         { label: '', html: (r) => `<a href="#/stock?section_id=${r.id}">${esc(t('nav_stock'))}</a>` +
-            (isAdmin() ? ` · <button class="link" data-edit="${r.id}">${esc(t('edit'))}</button>` : '') },
+            rowActions(r) },
       ], rows)}</div>`;
-    if ($('#add')) $('#add').onclick = () => edit();
     $('#all').onchange = (e) => (location.hash = '#/sections' + (e.target.checked ? '?all=1' : ''));
-    main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => edit(rows.find((r) => r.id == b.dataset.edit))));
+    wireRows('sections', rows, edit);
   }
 
   async function items(qs) {
@@ -740,12 +786,11 @@
       { name: 'name_en', label: t('name_en'), value: s.name_en, required: true, dir: 'ltr' },
       { name: 'unit', label: t('unit'), value: s.unit || 'pcs' },
       { name: 'min_qty', label: t('min_qty'), value: s.min_qty ?? 0, type: 'number' },
-      { name: 'active', label: t('active'), value: s.id ? s.active : true, type: 'checkbox' },
     ], (d) => api(s.id ? 'PUT' : 'POST', '/api/items' + (s.id ? '/' + s.id : ''), d));
 
     main.innerHTML = `<h2>${esc(t('nav_items'))}</h2>
       <form class="toolbar" id="f">
-        ${isAdmin() ? `<button type="button" class="btn primary" id="add">+ ${esc(t('add'))}</button>` : ''}
+        ${can('can_add') ? `<button type="button" class="btn primary" id="add">+ ${esc(t('add'))}</button>` : ''}
         <label>${esc(t('search'))}<input name="q" value="${esc(q)}"></label>
         <button class="btn">${esc(t('search'))}</button>
         <label class="check"><input type="checkbox" name="all" value="1" ${all ? 'checked' : ''}> ${esc(t('show_inactive'))}</label>
@@ -761,26 +806,39 @@
             : r.min_qty > 0 && r.total_qty <= r.min_qty ? `<span class="badge warn">${esc(t('below_min'))}</span>` : '') },
         { label: '', html: (r) => `<a href="#/stock?item_id=${r.id}">${esc(t('nav_stock'))}</a>
             · <a href="#/reports?kind=movement&item_id=${r.id}">${esc(t('movement_report'))}</a>` +
-            (isAdmin() ? ` · <button class="link" data-edit="${r.id}">${esc(t('edit'))}</button>` : '') },
+            rowActions(r) },
       ], rows)}</div>`;
-    if ($('#add')) $('#add').onclick = () => edit();
     $('#f').onsubmit = (e) => { e.preventDefault(); location.hash = '#/items?' + new URLSearchParams(new FormData(e.target)); };
     $('#f [name=all]').onchange = () => $('#f').requestSubmit();
-    main.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => edit(rows.find((r) => r.id == b.dataset.edit))));
+    wireRows('items', rows, edit);
   }
 
   async function users() {
     if (!isAdmin()) { main.innerHTML = `<p class="error">${esc(t('err_forbidden'))}</p>`; return; }
     const rows = await api('GET', '/api/users');
     const roles = [['staff', t('role_staff')], ['admin', t('role_admin')]];
+    const permField = (u, p) => ({ name: p, label: t(p), hint: t(p + '_hint'), type: 'checkbox',
+      value: u.id ? u[p] : p === 'can_view' || p === 'can_add' });
+    // Administrators have every permission, so the boxes only show for staff. Any permission includes view.
+    const linkPerms = (form) => {
+      const boxes = PERMS.map((p) => form.elements[p]);
+      const show = () => boxes.forEach((x) => x.closest('label').classList.toggle('hidden', form.elements.role.value === 'admin'));
+      form.elements.role.onchange = show;
+      boxes.forEach((x, k) => (x.onchange = () => {
+        if (k === 0 && !x.checked) boxes.forEach((o) => (o.checked = false));
+        if (k > 0 && x.checked) boxes[0].checked = true;
+      }));
+      show();
+    };
     const edit = (u = {}) => formDialog(u.id ? t('edit') : t('add'), [
       ...(u.id ? [] : [{ name: 'username', label: t('username'), required: true, dir: 'ltr' }]),
       { name: 'full_name', label: t('full_name'), value: u.full_name },
       { name: 'role', label: t('role'), type: 'select', value: u.role || 'staff', options: roles },
+      ...PERMS.map((p) => permField(u, p)),
       { name: 'password', label: u.id ? t('new_password') : t('password'), type: 'password', required: !u.id,
         hint: u.id ? t('leave_blank_keep') : '' },
       ...(u.id ? [{ name: 'active', label: t('active'), value: u.active, type: 'checkbox' }] : []),
-    ], (d) => api(u.id ? 'PUT' : 'POST', '/api/users' + (u.id ? '/' + u.id : ''), d));
+    ], (d) => api(u.id ? 'PUT' : 'POST', '/api/users' + (u.id ? '/' + u.id : ''), d), { onReady: linkPerms });
 
     main.innerHTML = `<h2>${esc(t('nav_users'))}</h2>
       <div class="toolbar"><button class="btn primary" id="add">+ ${esc(t('add'))}</button></div>
@@ -788,6 +846,8 @@
         { label: t('username'), get: (r) => r.username },
         { label: t('full_name'), get: (r) => r.full_name },
         { label: t('role'), get: (r) => t('role_' + r.role) },
+        { label: t('permissions'), get: (r) => (r.role === 'admin' ? t('all_perms')
+          : PERMS.filter((p) => r[p]).map((p) => t(p)).join(t('list_sep')) || t('no_perms')) },
         { label: t('status'), html: (r) => (r.active ? '' : `<span class="badge off">${esc(t('inactive'))}</span>`) },
         { label: '', html: (r) => `<button class="link" data-edit="${r.id}">${esc(t('edit'))}</button>` },
       ], rows)}</div>`;
