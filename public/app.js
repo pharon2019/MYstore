@@ -176,7 +176,7 @@
   }
 
   // ---------- routing ----------
-  const pages = { dashboard, stock, new: newTxn, history, sections, items, users };
+  const pages = { dashboard, stock, new: newTxn, history, reports, sections, items, users };
   window.addEventListener('hashchange', route);
   function route() {
     if (!S.user) return;
@@ -360,6 +360,7 @@
         <label>${esc(t('item'))}<select name="item_id">${itemOptions(its, itemId)}</select></label>
         <label>${esc(t('search'))}<input name="q" value="${esc(q)}"></label>
         <button class="btn">${esc(t('filter'))}</button>
+        <a class="btn" href="#/reports?${new URLSearchParams({ kind: 'stock', section_id: sectionId })}">${esc(t('print_stock'))}</a>
       </form>
       <div class="card">${table([
         { label: t('section'), html: (r) => `${esc(r.section_code)} · ${esc(nm(r, 'section_name'))}` },
@@ -399,6 +400,7 @@
         <div class="form-grid" style="margin-top:12px"><label style="grid-column:1/-1">${esc(t('note'))}<textarea name="note"></textarea></label></div>
         <p class="error" id="t-error"></p>
         <button class="btn primary">${esc(t('submit'))}</button>
+        <span id="after-save"></span>
       </form>`;
 
     const form = $('#tf');
@@ -464,8 +466,10 @@
         to_section_id: $('#to-wrap').classList.contains('hidden') ? null : form.to_section_id.value,
       };
       try {
-        await api('POST', '/api/transactions', body);
+        const saved = await api('POST', '/api/transactions', body);
         toast(t('txn_saved'));
+        $('#after-save').innerHTML = type === 'adjust'
+          ? `<a class="btn" href="#/reports?kind=adjust&txn_id=${saved.ids[0]}">${esc(t('print_adjust'))}</a>` : '';
         form.reference.value = ''; form.note.value = '';
         linesEl.innerHTML = ''; addLine();
         refreshStock();
@@ -526,6 +530,172 @@
       a.href = url; a.download = 'transactions.csv'; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
+  }
+
+  // ---------- printable reports ----------
+  // A local calendar day as an exact instant (add = 1 gives the end of that day).
+  function dayStart(day, add = 0) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+    return m ? new Date(+m[1], m[2] - 1, +m[3] + add).toISOString() : '';
+  }
+  const fmtDay = (day) => new Date(dayStart(day)).toLocaleDateString(locale(), { dateStyle: 'medium' });
+  const periodText = (f) => (f.from || f.to
+    ? `${f.from ? fmtDay(f.from) : t('from_start')} – ${f.to ? fmtDay(f.to) : t('until_now')}` : t('all'));
+  const signed = (n) => `<bdi dir="ltr">${n > 0 ? '+' : ''}${esc(fmtNum(n))}</bdi>`;
+
+  // The part of the page that is printed: title, who/when/filters, then the body.
+  function sheet(title, meta, body, { wide, sign } = {}) {
+    const info = [...meta, [t('printed_at'), fmtDate(new Date())], [t('printed_by'), S.user.full_name || S.user.username]];
+    return `<div class="card sheet ${wide ? 'wide' : ''}">
+      <div class="sheet-head"><span class="muted">${esc(t('app_name'))}</span><h2>${esc(title)}</h2>
+        <div class="sheet-meta">${info.map(([k, v]) => `<span><span class="muted">${esc(k)}:</span> <b><bdi>${esc(v)}</bdi></b></span>`).join('')}</div></div>
+      ${body}
+      ${sign ? `<div class="signs">${['sign_prepared', 'sign_keeper', 'sign_approved'].map((k) => `<div>${esc(t(k))}</div>`).join('')}</div>` : ''}
+    </div>`;
+  }
+
+  let printWhenReady = false;
+  async function reports(qs) {
+    const printNow = printWhenReady;
+    printWhenReady = false;
+    const kind = ['stock', 'movement', 'adjust'].includes(qs.get('kind')) ? qs.get('kind') : 'stock';
+    const get = (k) => qs.get(k) || '';
+    const f = { section_id: get('section_id'), item_id: get('item_id'), from: get('from'), to: get('to'), count: get('count'), txn_id: get('txn_id') };
+    const [secs, its] = await Promise.all([api('GET', '/api/sections?all=1'), api('GET', '/api/items?all=1')]);
+    const secName = (id) => { const s = secs.find((x) => String(x.id) === id); return s ? `${s.code} · ${nm(s)}` : t('all_sections'); };
+    const range = { from: dayStart(f.from), to: dayStart(f.to, 1) };
+    let html = '';
+
+    if (kind === 'stock') html = await stockSheet();
+    else if (kind === 'movement') html = f.item_id ? await movementSheet() : `<p class="muted">${esc(t('pick_item'))}</p>`;
+    else html = await adjustSheet();
+
+    async function stockSheet() {
+      const totals = f.section_id === 'totals';
+      const blank = f.count ? [{ label: t('counted_qty'), html: () => '' }, { label: t('difference'), html: () => '' }] : [];
+      const cols = (name) => [
+        { label: t('sku'), get: (r) => r.sku },
+        { label: t('item'), wrap: true, get: (r) => nm(r, name) },
+        { label: t('unit'), get: (r) => r.unit },
+        { label: t('quantity'), num: true, get: (r) => fmtNum(r.quantity) },
+        ...(totals ? [{ label: t('min_qty'), num: true, get: (r) => (r.min_qty > 0 ? fmtNum(r.min_qty) : '') },
+          { label: t('status'), get: (r) => (r.min_qty > 0 && r.quantity <= r.min_qty ? t('below_min') : '') }] : []),
+        ...blank,
+      ];
+      let body, n;
+      if (totals) {
+        const rows = its.filter((i) => i.active || i.total_qty > 0).map((i) => ({ ...i, quantity: i.total_qty }));
+        n = rows.length;
+        body = table(cols('name'), rows);
+      } else {
+        const rows = await api('GET', `/api/stock?${new URLSearchParams({ section_id: f.section_id })}`);
+        n = new Set(rows.map((r) => r.item_id)).size;
+        const groups = new Map();
+        rows.forEach((r) => groups.set(r.section_id, [...(groups.get(r.section_id) || []), r]));
+        body = [...groups.values()].map((g) =>
+          `<h3>${esc(g[0].section_code)} · ${esc(nm(g[0], 'section_name'))}</h3>${table(cols('item_name'), g)}`).join('') || table([], []);
+      }
+      return sheet(t('rt_stock'), [[t('section'), totals ? t('all_totals') : secName(f.section_id)], [t('line_count'), fmtNum(n)]], body, { sign: !!f.count });
+    }
+
+    async function movementSheet() {
+      const d = await api('GET', `/api/reports/movement?${new URLSearchParams({ item_id: f.item_id, section_id: f.section_id, ...range })}`);
+      const qty = (k) => ({ label: t(k), num: true, get: (r) => (r[k] ? fmtNum(r[k]) : '') });
+      const line = (label, bal, tot = {}) => ({ label, sum: true, qty_in: tot.in, qty_out: tot.out, qty_moved: tot.moved, balance: bal });
+      const cell = (fn) => (r) => (r.sum ? '' : fn(r));
+      const body = table([
+        { label: t('date'), html: (r) => `<span class="date">${esc(r.sum ? r.label : fmtDate(r.created_at))}</span>` },
+        { label: t('type'), html: cell((r) => typeBadge(r.type)) },
+        { label: t('from_section'), html: cell((r) => sectionLabel(r.from_code, r, 'from_name')) },
+        { label: t('to_section'), html: cell((r) => sectionLabel(r.to_code, r, 'to_name')) },
+        qty('qty_in'), qty('qty_out'), ...(f.section_id ? [] : [qty('qty_moved')]),
+        { label: t('balance'), num: true, html: (r) => (r.balance === undefined ? '' : `<b>${esc(fmtNum(r.balance))}</b>`) },
+        { label: t('reference'), get: (r) => r.reference },
+        { label: t('note'), wrap: true, get: (r) => r.note },
+        { label: t('user'), get: (r) => r.full_name || r.username },
+      ], [line(t('opening_balance'), d.opening), ...d.rows, line(t('totals'), undefined, d.totals), line(t('closing_balance'), d.closing)],
+      { rowClass: (r) => (r.sum ? 'sum' : '') });
+      return sheet(t('rt_movement'), [[t('item'), `${d.item.sku} · ${nm(d.item)}`], [t('unit'), d.item.unit],
+        [t('section'), secName(f.section_id)], [t('period'), periodText(f)]], body, { wide: true });
+    }
+
+    async function adjustSheet() {
+      const one = !!f.txn_id;
+      const rows = await api('GET', `/api/reports/adjustments?${new URLSearchParams(one ? { txn_id: f.txn_id } : { section_id: f.section_id, ...range })}`);
+      const secOf = (r) => (r.to_code ? `${r.to_code} · ${nm(r, 'to_name')}` : `${r.from_code} · ${nm(r, 'from_name')}`);
+      const body = table([
+        ...(one ? [] : [{ label: t('date'), html: (r) => `<span class="date">${esc(fmtDate(r.created_at))}</span>` }, { label: t('section'), get: secOf }]),
+        { label: t('sku'), get: (r) => r.sku },
+        { label: t('item'), wrap: true, get: (r) => nm(r, 'item_name') },
+        { label: t('unit'), get: (r) => r.unit },
+        { label: t('qty_before'), num: true, get: (r) => fmtNum(r.before) },
+        { label: t('difference'), num: true, html: (r) => signed(r.change) },
+        { label: t('qty_after'), num: true, html: (r) => `<b>${esc(fmtNum(r.after))}</b>` },
+        ...(one ? [] : [
+          { label: t('reference'), get: (r) => r.reference },
+          { label: t('note'), wrap: true, get: (r) => r.note },
+          { label: t('user'), get: (r) => r.full_name || r.username },
+        ]),
+      ], rows);
+      // One link per saved adjustment, on screen only.
+      const docs = one ? [] : [...new Map(rows.map((r) => [`${r.created_at}|${r.user_id}`, r])).values()].reverse();
+      const links = docs.length ? `<div class="card no-print"><h3>${esc(t('print_adjust'))}</h3>${table([
+        { label: t('date'), get: (r) => fmtDate(r.created_at) },
+        { label: t('section'), get: secOf },
+        { label: t('reference'), get: (r) => r.reference },
+        { label: '', html: (r) => `<a href="#/reports?kind=adjust&txn_id=${r.id}">${esc(t('print_adjust'))}</a>` },
+      ], docs)}</div>` : '';
+      const r = rows[0];
+      const meta = one
+        ? [['#', String(r.id)], [t('date'), fmtDate(r.created_at)], [t('section'), secOf(r)], [t('user'), r.full_name || r.username || ''],
+          ...(r.reference ? [[t('reference'), r.reference]] : []), ...(r.note ? [[t('note'), r.note]] : [])]
+        : [[t('section'), secName(f.section_id)], [t('period'), periodText(f)]];
+      return sheet(t(one ? 'rt_adjust_one' : 'rt_adjust'), meta, body, { wide: !one, sign: true }) + links;
+    }
+
+    const sectionField = kind === 'stock'
+      ? `<select name="section_id"><option value="">${esc(t('all_by_section'))}</option>
+          <option value="totals" ${f.section_id === 'totals' ? 'selected' : ''}>${esc(t('all_totals'))}</option>${
+          sectionOptions(secs, f.section_id).replace(/^<option.*?<\/option>/, '')}</select>`
+      : `<select name="section_id">${sectionOptions(secs, f.section_id, t('all_sections'))}</select>`;
+    main.innerHTML = `<h2 class="no-print">${esc(t('nav_reports'))}</h2>
+      <div class="tabs no-print">${['stock', 'movement', 'adjust'].map((k) =>
+        `<a href="#/reports?kind=${k}" class="${k === kind ? 'sel' : ''}">${esc(t('r_' + k))}</a>`).join('')}</div>
+      <form class="toolbar no-print" id="f">
+        ${kind === 'movement' ? `<label id="item-field">${esc(t('item'))}</label>` : ''}
+        <label>${esc(t('section'))}${sectionField}</label>
+        ${kind === 'stock'
+          ? `<label class="check"><input type="checkbox" name="count" value="1" ${f.count ? 'checked' : ''}> ${esc(t('count_columns'))}</label>`
+          : `<label>${esc(t('date_from'))}<input type="date" name="from" value="${esc(f.from)}"></label>
+             <label>${esc(t('date_to'))}<input type="date" name="to" value="${esc(f.to)}"></label>`}
+        <button class="btn">${esc(t('show'))}</button>
+        <button class="btn primary" value="print">${esc(t('print'))}</button>
+      </form>${html}`;
+
+    const form = $('#f');
+    let picker = null;
+    if (kind === 'movement') {
+      picker = itemPicker(its, f.item_id, () => { if (picker.value) form.requestSubmit(); });
+      $('#item-field').appendChild(picker.el);
+    }
+    const query = () => {
+      const q = new URLSearchParams({ kind, ...(picker ? { item_id: picker.value } : {}) });
+      for (const [k, v] of new FormData(form)) if (v) q.set(k, v);
+      return q.toString();
+    };
+    const shown = query();
+    let touched = false; // a single adjustment stays on screen until a filter is changed
+    form.onchange = () => { touched = true; };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const wantPrint = !!e.submitter && e.submitter.value === 'print';
+      const same = query() === shown && !(f.txn_id && (touched || !wantPrint));
+      // Changed filters are applied first, so the paper always matches what was asked for.
+      if (same) { if (wantPrint) window.print(); return; }
+      printWhenReady = wantPrint;
+      location.hash = '#/reports?' + query();
+    };
+    if (printNow) window.print();
   }
 
   async function sections(qs) {
@@ -589,7 +759,8 @@
         { label: t('min_qty'), num: true, get: (r) => fmtNum(r.min_qty) },
         { label: t('status'), html: (r) => (!r.active ? `<span class="badge off">${esc(t('inactive'))}</span>`
             : r.min_qty > 0 && r.total_qty <= r.min_qty ? `<span class="badge warn">${esc(t('below_min'))}</span>` : '') },
-        { label: '', html: (r) => `<a href="#/stock?item_id=${r.id}">${esc(t('nav_stock'))}</a>` +
+        { label: '', html: (r) => `<a href="#/stock?item_id=${r.id}">${esc(t('nav_stock'))}</a>
+            · <a href="#/reports?kind=movement&item_id=${r.id}">${esc(t('movement_report'))}</a>` +
             (isAdmin() ? ` · <button class="link" data-edit="${r.id}">${esc(t('edit'))}</button>` : '') },
       ], rows)}</div>`;
     if ($('#add')) $('#add').onclick = () => edit();

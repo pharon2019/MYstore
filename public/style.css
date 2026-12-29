@@ -104,3 +104,34 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
   .main { padding: 14px; }
   #user-btn { display: none; }
 }
+
+/* ---------- printable reports ---------- */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.tabs a { padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); text-decoration: none; }
+.tabs a.sel { border-color: var(--primary); background: #e6f2ef; color: var(--primary); font-weight: 600; }
+.toolbar .picker { min-width: 240px; }
+.sheet-head { border-bottom: 2px solid var(--primary); padding-bottom: 10px; margin-bottom: 14px; }
+.sheet-head h2 { margin: 2px 0 8px; }
+.sheet-meta { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 13px; }
+.sheet h3 { margin: 18px 0 8px; }
+.sheet tr.sum td { font-weight: 700; background: #fafbfc; }
+.signs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 56px; }
+.signs div { border-top: 1px solid var(--text); padding-top: 6px; text-align: center; font-size: 13px; }
+
+@page { size: A4; margin: 12mm 10mm 14mm; @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; } }
+@page wide { size: A4 landscape; }
+@media print {
+  .topbar, .nav, .toast, .no-print, dialog { display: none !important; }
+  body { background: #fff; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .layout { display: block; min-height: 0; }
+  .main { padding: 0; }
+  .card { border: 0; padding: 0; margin: 0; border-radius: 0; }
+  .table-wrap { overflow: visible; }
+  .sheet.wide { page: wide; }
+  .sheet th, .sheet td { border: 1px solid #b8c0ca; padding: 4px 6px; white-space: normal; font-size: 9pt; }
+  .sheet td.wrap { min-width: 0; }
+  .sheet .date, .sheet td.num { white-space: nowrap; }
+  .sheet thead { display: table-header-group; }
+  .sheet tr, .signs { break-inside: avoid; }
+  .sheet h3 { break-after: avoid; }
+}
