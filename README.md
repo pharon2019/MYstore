@@ -16,6 +16,9 @@ stored in **PostgreSQL**.
 - **Stock**: current quantity of every item in every section, with filters.
 - **History**: every transaction with date, user, reference number and note; filter by type,
   section, item, date range, text; export to CSV (opens correctly in Excel with Arabic).
+- **Printable reports** (print, or save as PDF from the print window): stock by section or total
+  per item, with optional blank columns for counting; movement of one item with opening, running
+  and closing balance; stock adjustments with the quantity before and after, with signature lines.
 - **Dashboard**: totals, stock per section, low stock items, recent movements.
 - **Users**: administrator (manages sections, items, users) and staff (records transactions).
 
@@ -75,6 +78,8 @@ All endpoints except login need `Authorization: Bearer <token>`.
 | POST | /api/transactions | `{type, from_section_id, to_section_id, lines:[{item_id, quantity}], reference, note}` |
 | GET | /api/transactions?type=&section_id=&item_id=&from=&to=&q= | History |
 | GET | /api/transactions.csv?lang=ar | CSV export |
+| GET | /api/reports/movement?item_id=&section_id=&from=&to= | One item's movements with balances (`from` ≤ date < `to`, ISO timestamps) |
+| GET | /api/reports/adjustments?txn_id= or ?section_id=&from=&to= | Adjustments with quantity before and after |
 | GET/POST/PUT | /api/users | User management (admin) |
 
 ---
@@ -86,6 +91,7 @@ All endpoints except login need `Authorization: Bearer <token>`.
 
 **المزايا:** الأقسام، الأصناف (مع حد أدنى وتنبيه)، حركات الاستلام والصرف والتحويل بين الأقسام
 والتسوية بعد الجرد، عرض المخزون الحالي لكل قسم، سجل الحركات مع التصفية والتصدير إلى Excel،
+تقارير للطباعة (المخزون، حركة صنف، التسويات)،
 لوحة تحكم، ومستخدمون بصلاحيتين (مدير وموظف). لا يمكن أن يصبح المخزون بالسالب.
 
 **التشغيل:**

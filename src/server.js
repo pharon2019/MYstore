@@ -409,6 +409,98 @@ app.get('/api/transactions.csv', wrap(async (req, res) => {
   res.send('﻿' + lines.join('\r\n'));
 }));
 
+// ---------- reports ----------
+
+// Dates arrive as exact instants so that "a day" is the user's own day, not the server's.
+function instant(v) {
+  if (!v) return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+const round3 = (n) => Math.round(n * 1000) / 1000;
+
+const TXN_SELECT = `
+  SELECT t.*, i.sku, i.name_en AS item_name_en, i.name_ar AS item_name_ar, i.unit,
+         fs.code AS from_code, fs.name_en AS from_name_en, fs.name_ar AS from_name_ar,
+         ts.code AS to_code, ts.name_en AS to_name_en, ts.name_ar AS to_name_ar,
+         u.username, u.full_name`;
+const TXN_JOINS = `
+  JOIN items i ON i.id = t.item_id
+  LEFT JOIN sections fs ON fs.id = t.from_section_id
+  LEFT JOIN sections ts ON ts.id = t.to_section_id
+  LEFT JOIN users u ON u.id = t.user_id`;
+
+// Item card: opening balance, every movement with in / out / running balance, closing balance.
+// Without a section, transfers do not change the balance and are reported as "moved".
+app.get('/api/reports/movement', wrap(async (req, res) => {
+  const itemId = intOrNull(req.query.item_id);
+  if (!itemId) throw bad('err_item_required');
+  const sectionId = intOrNull(req.query.section_id);
+  const from = instant(req.query.from);
+  const to = instant(req.query.to);
+  const item = (await pool.query('SELECT id, sku, name_en, name_ar, unit FROM items WHERE id = $1', [itemId])).rows[0];
+  if (!item) throw new AppError(404, 'err_not_found');
+
+  const params = [itemId];
+  let where = 't.item_id = $1';
+  if (sectionId) { params.push(sectionId); where += ' AND (t.from_section_id = $2 OR t.to_section_id = $2)'; }
+  if (to) { params.push(to); where += ` AND t.created_at < $${params.length}`; }
+  const { rows: all } = await pool.query(`${TXN_SELECT} FROM transactions t ${TXN_JOINS} WHERE ${where} ORDER BY t.id`, params);
+
+  let balance = 0;
+  let opening = 0;
+  const totals = { in: 0, out: 0, moved: 0 };
+  const rows = [];
+  for (const r of all) {
+    const moved = !sectionId && r.type === 'transfer' ? r.quantity : 0;
+    const isIn = sectionId ? r.to_section_id === sectionId : r.to_section_id !== null;
+    const qtyIn = !moved && isIn ? r.quantity : 0;
+    const qtyOut = !moved && !isIn ? r.quantity : 0;
+    if (from && r.created_at < from) { opening = round3(opening + qtyIn - qtyOut); balance = opening; continue; }
+    balance = round3(balance + qtyIn - qtyOut);
+    totals.in = round3(totals.in + qtyIn);
+    totals.out = round3(totals.out + qtyOut);
+    totals.moved = round3(totals.moved + moved);
+    rows.push({ ...r, qty_in: qtyIn, qty_out: qtyOut, qty_moved: moved, balance });
+  }
+  res.json({ item, opening, closing: balance, totals, rows });
+}));
+
+// Stock count adjustments with the quantity before and after each one.
+// txn_id returns the whole adjustment that line was saved with (its lines share one user and timestamp).
+app.get('/api/reports/adjustments', wrap(async (req, res) => {
+  const params = [];
+  const where = [`a.type = 'adjust'`];
+  const add = (sql, v) => { params.push(v); where.push(sql.replaceAll('?', `$${params.length}`)); };
+  const txnId = intOrNull(req.query.txn_id);
+  const sectionId = intOrNull(req.query.section_id);
+  const from = instant(req.query.from);
+  const to = instant(req.query.to);
+  if (txnId) {
+    add(`(a.created_at, a.user_id) IN (SELECT created_at, user_id FROM transactions WHERE id = ? AND type = 'adjust')`, txnId);
+  }
+  if (sectionId) add('coalesce(a.from_section_id, a.to_section_id) = ?', sectionId);
+  if (from) add('a.created_at >= ?', from);
+  if (to) add('a.created_at < ?', to);
+  const { rows } = await pool.query(
+    `${TXN_SELECT}, b.after
+       FROM (SELECT a.* FROM transactions a WHERE ${where.join(' AND ')}) t ${TXN_JOINS}
+       CROSS JOIN LATERAL (
+         SELECT sum(CASE WHEN x.to_section_id = coalesce(t.from_section_id, t.to_section_id) THEN x.quantity ELSE -x.quantity END) AS after
+           FROM transactions x
+          WHERE x.item_id = t.item_id AND x.id <= t.id
+            AND coalesce(t.from_section_id, t.to_section_id) IN (x.from_section_id, x.to_section_id)
+       ) b
+      ORDER BY t.id`,
+    params
+  );
+  if (txnId && !rows.length) throw new AppError(404, 'err_not_found');
+  res.json(rows.map((r) => {
+    const change = r.to_section_id ? r.quantity : -r.quantity;
+    return { ...r, change, before: round3(r.after - change) };
+  }));
+}));
+
 // ---------- users (admin) ----------
 
 app.get('/api/users', adminOnly, wrap(async (req, res) => {
